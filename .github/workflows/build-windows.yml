@@ -66,13 +66,15 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           if ($LASTEXITCODE -ne 0) { throw "pip upgrade gagal" }
-          python -m pip install numpy Pillow rapidfuzz faster-whisper pyinstaller
+          python -m pip install numpy Pillow rapidfuzz faster-whisper PySide6-Essentials pyinstaller
           if ($LASTEXITCODE -ne 0) { throw "pip install gagal" }
 
       - name: Uji otomatis kode sumber
         continue-on-error: true
         working-directory: ${{ env.SRC }}
-        run: python tests/uji_mesin.py
+        run: |
+          python tests/uji_mesin.py
+          python tests/uji_gui_logika.py
 
       - name: Bangun kks.exe dengan PyInstaller
         working-directory: ${{ env.SRC }}
@@ -85,12 +87,21 @@ jobs:
             kks_app.py
           if ($LASTEXITCODE -ne 0) { throw "PyInstaller gagal" }
 
+      - name: Bangun KomikKriminalStudio.exe (jendela aplikasi)
+        working-directory: ${{ env.SRC }}
+        run: |
+          pyinstaller --noconfirm --clean --onedir --name KomikKriminalStudio --windowed `
+            --contents-directory _gui --exclude-module pkg_resources `
+            kks_gui_app.py
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller (GUI) gagal" }
+
       - name: Susun paket rilis
         working-directory: ${{ env.SRC }}
         run: |
           $out = Join-Path $env:GITHUB_WORKSPACE 'KomikKriminalStudio'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item -Recurse -Force 'dist\kks\*' $out
+          Copy-Item -Recurse -Force 'dist\KomikKriminalStudio\*' $out
           Copy-Item -Recurse -Force 'alat' $out
           Copy-Item -Recurse -Force 'fonts' $out
           Copy-Item -Recurse -Force 'contoh' $out
@@ -103,6 +114,16 @@ jobs:
         run: |
           .\kks.exe diagnosa
           if ($LASTEXITCODE -ne 0) { throw "diagnosa melaporkan ada yang GAGAL" }
+
+      - name: Uji jendela aplikasi (tangkapan layar tanpa layar, tidak menggagalkan build)
+        continue-on-error: true
+        working-directory: KomikKriminalStudio
+        run: |
+          $p = Start-Process -FilePath .\KomikKriminalStudio.exe -ArgumentList '--uji-gui','uji_gui.png' -PassThru -Wait -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "KomikKriminalStudio.exe --uji-gui gagal (kode $($p.ExitCode))" }
+          New-Item -ItemType Directory -Force -Path (Join-Path $env:GITHUB_WORKSPACE 'hasil') | Out-Null
+          Copy-Item uji_gui.png (Join-Path $env:GITHUB_WORKSPACE 'hasil\tangkapan_gui.png')
+          Remove-Item uji_gui.png -ErrorAction SilentlyContinue
 
       - name: Uji Whisper sungguhan di kks.exe (model tiny, tidak menggagalkan build)
         continue-on-error: true
@@ -132,7 +153,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: hasil-contoh-bait1
-          path: hasil/bait1_contoh.mp4
+          path: hasil
 
       - name: Zip untuk rilis (hanya saat tag v*)
         if: startsWith(github.ref, 'refs/tags/')
