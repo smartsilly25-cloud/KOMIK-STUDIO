@@ -1,0 +1,145 @@
+name: Build Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    tags: ['v*']
+    paths:
+      - '*.zip'
+      - '.github/workflows/build-windows.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+
+    steps:
+      - name: Ambil repositori
+        uses: actions/checkout@v4
+
+      - name: Ekstrak zip sumber
+        run: |
+          $zip = Get-ChildItem -Path . -Filter *.zip -File | Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $zip) { throw "Tidak ada berkas .zip di root repositori. Unggah komik_kriminal_studio.zip ke root." }
+          Write-Host "Memakai zip: $($zip.Name)"
+          $dest = Join-Path $env:RUNNER_TEMP 'src'
+          Expand-Archive -Path $zip.FullName -DestinationPath $dest -Force
+          $main = Get-ChildItem $dest -Recurse -Filter __main__.py | Where-Object { $_.Directory.Name -eq 'kks' } | Select-Object -First 1
+          if (-not $main) { throw "Di dalam zip tidak ada folder kks\__main__.py" }
+          $root = $main.Directory.Parent.FullName
+          "SRC=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Folder sumber: $root"
+          Get-ChildItem $root | Select-Object Name
+
+      - name: Pasang Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Unduh ffmpeg (build GPL, berisi libx264)
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $url = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $dir = Join-Path $env:RUNNER_TEMP 'ffmpeg'
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          $bin = Get-ChildItem $dir -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $bin) { throw "ffmpeg.exe tidak ditemukan di arsip unduhan" }
+          $alat = Join-Path $env:SRC 'alat'
+          New-Item -ItemType Directory -Force -Path $alat | Out-Null
+          Copy-Item $bin.FullName (Join-Path $alat 'ffmpeg.exe')
+          Copy-Item (Join-Path $bin.DirectoryName 'ffprobe.exe') (Join-Path $alat 'ffprobe.exe')
+          & (Join-Path $alat 'ffmpeg.exe') -hide_banner -version | Select-Object -First 1
+
+      - name: Pasang pustaka Python
+        run: |
+          python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { throw "pip upgrade gagal" }
+          python -m pip install numpy Pillow rapidfuzz faster-whisper pyinstaller
+          if ($LASTEXITCODE -ne 0) { throw "pip install gagal" }
+
+      - name: Uji otomatis kode sumber
+        continue-on-error: true
+        working-directory: ${{ env.SRC }}
+        run: python tests/uji_mesin.py
+
+      - name: Bangun kks.exe dengan PyInstaller
+        working-directory: ${{ env.SRC }}
+        run: |
+          pyinstaller --noconfirm --clean --onedir --name kks --console `
+            --exclude-module pkg_resources `
+            --collect-all faster_whisper --collect-all ctranslate2 --collect-all tokenizers `
+            --collect-all av --collect-all onnxruntime --collect-all rapidfuzz `
+            --copy-metadata huggingface_hub --copy-metadata tqdm --copy-metadata tokenizers `
+            kks_app.py
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller gagal" }
+
+      - name: Susun paket rilis
+        working-directory: ${{ env.SRC }}
+        run: |
+          $out = Join-Path $env:GITHUB_WORKSPACE 'KomikKriminalStudio'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item -Recurse -Force 'dist\kks\*' $out
+          Copy-Item -Recurse -Force 'alat' $out
+          Copy-Item -Recurse -Force 'fonts' $out
+          Copy-Item -Recurse -Force 'contoh' $out
+          Copy-Item -Force 'rilis\*' $out
+          Remove-Item -Recurse -Force (Join-Path $out 'contoh\cache'), (Join-Path $out 'contoh\keluar') -ErrorAction SilentlyContinue
+          Get-ChildItem $out | Select-Object Name
+
+      - name: Uji kks.exe - diagnosa
+        working-directory: KomikKriminalStudio
+        run: |
+          .\kks.exe diagnosa
+          if ($LASTEXITCODE -ne 0) { throw "diagnosa melaporkan ada yang GAGAL" }
+
+      - name: Uji Whisper sungguhan di kks.exe (model tiny, tidak menggagalkan build)
+        continue-on-error: true
+        working-directory: KomikKriminalStudio
+        run: |
+          .\kks.exe sinkron contoh\contoh.kks --paksa --model tiny
+          if ($LASTEXITCODE -ne 0) { throw "sinkron Whisper gagal" }
+
+      - name: Render contoh penuh dengan kks.exe
+        working-directory: KomikKriminalStudio
+        run: |
+          .\kks.exe semua contoh\contoh.kks --tanpa-whisper
+          if ($LASTEXITCODE -ne 0) { throw "render contoh gagal" }
+          $d = & .\alat\ffprobe.exe -v error -show_entries format=duration -of "default=nw=1:nk=1" contoh\keluar\bait1.mp4
+          Write-Host "Durasi video hasil: $d detik (diharapkan sekitar 76.4)"
+          New-Item -ItemType Directory -Force -Path (Join-Path $env:GITHUB_WORKSPACE 'hasil') | Out-Null
+          Copy-Item contoh\keluar\bait1.mp4 (Join-Path $env:GITHUB_WORKSPACE 'hasil\bait1_contoh.mp4')
+          Remove-Item -Recurse -Force contoh\cache, contoh\keluar
+
+      - name: Unggah aplikasi (artefak)
+        uses: actions/upload-artifact@v4
+        with:
+          name: KomikKriminalStudio-win64
+          path: KomikKriminalStudio
+
+      - name: Unggah video hasil contoh (artefak)
+        uses: actions/upload-artifact@v4
+        with:
+          name: hasil-contoh-bait1
+          path: hasil/bait1_contoh.mp4
+
+      - name: Zip untuk rilis (hanya saat tag v*)
+        if: startsWith(github.ref, 'refs/tags/')
+        run: Compress-Archive -Path KomikKriminalStudio -DestinationPath KomikKriminalStudio-win64.zip
+
+      - name: Terbitkan rilis (hanya saat tag v*)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: KomikKriminalStudio-win64.zip
