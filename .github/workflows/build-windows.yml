@@ -1,3 +1,6 @@
+# Membangun KomikKriminalStudio-win64 (KomikKriminalStudio.exe = jendela aplikasi, kks.exe = mesin, ffmpeg, font, contoh) di GitHub Actions.
+# Pakai: unggah komik_kriminal_studio.zip (tanpa diekstrak) ke root repositori,
+# simpan berkas ini sebagai .github/workflows/build-windows.yml, lalu jalankan dari tab Actions.
 name: Build Windows
 
 on:
@@ -75,6 +78,9 @@ jobs:
         run: |
           python tests/uji_mesin.py
           python tests/uji_gui_logika.py
+          python tests/uji_tampilan.py
+          python tests/uji_koreksi.py
+          python tests/uji_per_adegan.py
 
       - name: Bangun kks.exe dengan PyInstaller
         working-directory: ${{ env.SRC }}
